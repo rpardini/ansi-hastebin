@@ -108,7 +108,10 @@ export async function loadPaste(key, {signal, onProgress = () => {}} = {}) {
     const encoding = response.headers.get('X-Paste-Encoding') || 'identity';
     const transfer = response.headers.get('X-Paste-Transfer');
     const size = Number(response.headers.get('X-Decompressed-Size')) || 0;
-    const length = Number(response.headers.get('Content-Length')) || 0;
+    // A reverse proxy may compress a response we did not (eg. ingress-nginx gzip/br
+    // on text/plain); then Content-Length counts its bytes, not the ones we read.
+    const proxyEncoded = transfer !== 'content-encoding' && response.headers.has('Content-Encoding');
+    const length = proxyEncoded ? 0 : Number(response.headers.get('Content-Length')) || 0;
     const limit = size || maxUnknownSize;
 
     if (encoding === 'identity') {
