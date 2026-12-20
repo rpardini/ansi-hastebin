@@ -2,6 +2,9 @@ host: "0.0.0.0"
 port: 7777
 key_length: 10
 max_length: 4000000
+# Compressed uploads (/log/zstd, /log/gzip): size as sent, and declared decompressed size
+max_compressed_length: 16777216
+max_decompressed_length: 268435456
 static_max_age: 3
 expiration: 0
 recompress_static_assets: false

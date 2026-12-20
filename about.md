@@ -12,7 +12,8 @@ Anyone with the link can read the paste.
 - **New** starts a new paste.
 - **Duplicate & Edit** copies an existing paste into the editor so you can save
   a new version with its own URL.
-- **Just Text** opens the raw text for copying or downloading.
+- **Just Text** opens the raw text for copying or downloading. For compressed
+  uploads on the console, use `curl --compressed` on the `/raw/` URL.
 
 Keyboard shortcuts use **Ctrl** on Linux and Windows, or **Cmd** on macOS:
 **S** to save, **N** for a new paste, **D** to duplicate, and **Shift+R** for raw text.
@@ -29,6 +30,13 @@ You can also pipe command output directly:
 
 ```bash
 some-command 2>&1 | curl --data-binary @- https://paste.armbian.com/log
+```
+
+Large logs can be uploaded compressed; your browser decompresses them:
+
+```bash
+zstd -19 -c build.log | curl --data-binary @- https://paste.armbian.com/log/zstd
+some-command 2>&1 | gzip | curl --data-binary @- https://paste.armbian.com/log/gzip
 ```
 
 To create a paste that expires after one hour (when delete-after is enabled):

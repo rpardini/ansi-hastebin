@@ -93,9 +93,9 @@ npm ci
 npm run lint
 ```
 
-ESLint checks production JavaScript and configuration, and rejects deprecated APIs such as `execCommand` and `substr`. CI runs the same lint command. Node.js is not needed to build or run the production application. The editor uses `setRangeText` with bounded undo/redo history stored as changed ranges.
+ESLint checks production JavaScript and configuration, and rejects deprecated APIs such as `execCommand` and `substr`. CI runs the same lint command. Node.js is not needed to build or run the production application: npm-managed browser libraries (the zstd WASM decoder `zstddec`) are copied into `static/vendor/` by `npm run vendor` and committed. After a version bump run `npm ci && npm run vendor` and commit the result; CI fails when the copy differs from `package-lock.json`. The editor uses `setRangeText` with bounded undo/redo history stored as changed ranges.
 
-The frontend keeps API requests in `api.js`, rendering in `renderer.js`, and UI/navigation in `application.js`. Existing extensionless links use ANSI rendering; unsupported languages or an unavailable highlighter fall back to plain text. A slow highlighter never blocks the editor; supported syntax is applied when it becomes available. Saved documents use the same renderer as reloaded documents. Auto-detection is skipped above 100,000 characters to avoid blocking on large logs. Standard ANSI background colors remain disabled to preserve the paste theme.
+The frontend keeps API requests in `api.js`, paste loading and decompression in `decode.js` (see [Compressed uploads](#compressed-uploads)), rendering in `renderer.js`, and UI/navigation in `application.js`. Existing extensionless links use ANSI rendering; unsupported languages or an unavailable highlighter fall back to plain text. A slow highlighter never blocks the editor; supported syntax is applied when it becomes available. Saved documents use the same renderer as reloaded documents. Auto-detection is skipped above 100,000 characters to avoid blocking on large logs. Standard ANSI background colors remain disabled to preserve the paste theme.
 
 Run allocation and throughput benchmarks:
 
@@ -156,6 +156,8 @@ documents:
 | `key_generator` | `phonetic` or `random`. |
 | `key_space` | Character set used only by the `random` generator. |
 | `max_length` | Maximum accepted paste-body size in bytes. |
+| `max_compressed_length` | Maximum size in bytes of a compressed upload as sent (default 16 MiB). |
+| `max_decompressed_length` | Maximum decompressed size in bytes a compressed upload may declare (default 256 MiB). |
 | `theme` | Frontend theme: `classic` (default; the original ansi-hastebin look: black background, GitHub Dark highlighting, Fira Code font loaded from jsdelivr; Armbian logo) or `solarized` (as on paste.armbian.com). |
 | `expiration` | Default backend TTL in seconds. `0` disables it. |
 | `documents` | Permanent static documents loaded at startup. |
@@ -174,6 +176,8 @@ Supported `storage.type` values: `file`, `redis`, `memcached`, `mongodb`, `postg
 | `bucket`, `aws_region` | S3 |
 
 The PostgreSQL table and required migrations are created during startup.
+
+Compressed pastes are stored as sent, with their encoding: as `.zst`/`.gz` files (the same names `compression` writes, so those pastes count as compressed too), a Redis marker key, Memcached item flags, a MongoDB field, PostgreSQL `blob`/`encoding` columns, or S3 object metadata. Memcached limits items to 1 MB by default.
 
 ### Rate limiting and proxies
 
@@ -194,6 +198,7 @@ Most YAML values can be overridden with environment variables:
 
 ```text
 HOST, PORT, KEY_LENGTH, MAX_LENGTH, STATIC_MAX_AGE
+MAX_COMPRESSED_LENGTH, MAX_DECOMPRESSED_LENGTH
 RECOMPRESS_STATIC_ASSETS
 KEY_GENERATOR
 THEME
@@ -214,12 +219,37 @@ Additional static documents can be added as `DOCUMENTS_<key>=<path>`.
 |---|---|---|
 | Create a paste | `POST /documents` | `{ "key": "...", "expires_at": "..." }` |
 | Haste-client-compatible upload | `PUT /log` or `POST /log` | Direct URL |
-| Read a paste | `GET /documents/{key}` | `{ "key": "...", "data": "..." }` |
-| Read raw content | `GET /raw/{key}` | `text/plain` |
+| Upload a compressed log | `PUT`/`POST /log/zstd`, `/log/gzip` | Direct URL |
+| Read a paste | `GET /documents/{key}` | `{ "key": "...", "data": "..." }`; `406` for compressed pastes |
+| Read raw content | `GET /raw/{key}` | `text/plain`; compressed pastes only with a matching `Accept-Encoding`, else `406` |
+| Read a paste as stored | `GET /blob/{key}` | Plain text, or the compressed bytes (see below) |
 | Health check | `GET /health` | `200 OK` |
 | Metrics | `GET /metrics` | Prometheus metrics |
 
 Paste creation accepts a plain-text request body or a `multipart/form-data` request with a `data` field.
+
+### Compressed uploads
+
+Clients can upload logs already compressed with zstd or gzip. The server only checks headers (zstd frame and block headers, gzip header and trailer), never decompresses, and stores the bytes as sent; the browser decompresses them.
+
+```bash
+zstd -19 -c build.log | curl --data-binary @- https://paste.example.com/log/zstd
+dmesg --color=always | gzip | curl --data-binary @- https://paste.example.com/log/gzip
+```
+
+- zstd frames must declare their decompressed size. `zstd` does that when it reads a file, not a pipe: for pipes use gzip (its trailer always has the size) or plain `/log`. Rejections are `400` with these examples; `413` above `max_compressed_length` or `max_decompressed_length`.
+- Dictionaries are rejected; windows up to 128 MiB are accepted (`zstd --long`).
+- `X-Delete-After` works as for `/log`.
+
+The server never decodes a paste, so reads depend on the client:
+
+- `GET /blob/{key}` sends compressed pastes with `Content-Encoding: zstd|gzip` when the request's `Accept-Encoding` lists it (and, for zstd, the window is at most 8 MiB, the browsers' limit), otherwise as `application/zstd|gzip`. Headers: `X-Paste-Encoding` (`identity`, `zstd`, `gzip`), `X-Paste-Transfer` (`content-encoding` or `raw`), `X-Decompressed-Size` when known. `X-Paste-Raw: 1` forces the raw form.
+- `GET /raw/{key}` works with `curl --compressed`; without a matching `Accept-Encoding` it returns `406` with a hint (`curl -s .../blob/{key} | zstd -d`).
+- `GET /documents/{key}` returns `406` with a pointer to `/blob/{key}`.
+
+The web viewer decodes with HTTP `Content-Encoding` where the browser supports it, else `DecompressionStream`, else the zstd WASM decoder in a worker, and shows download/decompress progress. `?decoder=native|stream|wasm` forces one for testing.
+
+Behind a reverse proxy, allow bodies up to `max_compressed_length` (Nginx `client_max_body_size`) and pass `Accept-Encoding`/`Content-Encoding` through unchanged.
 
 ### Delete after
 
@@ -248,12 +278,15 @@ When `delete_after.enable: false`, the UI selector is hidden and API requests wi
 cmd/                    # Application entry point (main.go)
 config/                 # YAML/env configuration loader
 handler/                # HTTP handlers for documents
+internal/compressed/    # Header-only checks of zstd and gzip uploads
 internal/keygenerator/  # Random and phonetic key generators
 internal/server/        # HTTP server wiring
 internal/storage/       # Backends: file, redis, memcached, mongodb, postgres, s3
 internal/unsafeconv/    # Internal conversion helper
 static/                 # Embedded UI assets (HTML/CSS/JS/images)
+static/vendor/          # npm-managed browser libraries (npm run vendor)
 scripts/compress/       # Auxiliary Go tool
+scripts/vendor.mjs      # Copies npm libraries into static/vendor/
 Dockerfile
 docker-compose.yaml
 config.yaml

@@ -10,6 +10,8 @@ services:
       # - KEY_LENGTH=10
       # - KEY_GENERATOR=phonetic # phonetic or random
       # - MAX_LENGTH=4000000 # bytes
+      # - MAX_COMPRESSED_LENGTH=16777216 # bytes, compressed uploads as sent
+      # - MAX_DECOMPRESSED_LENGTH=268435456 # bytes, declared by compressed uploads
       # - STATIC_MAX_AGE=3
       # - RECOMPRESS_STATIC_ASSETS=false
       # - THEME=classic # classic or solarized
@@ -18,7 +20,8 @@ services:
       - STORAGE_TYPE=file
       - STORAGE_FILE_PATH=/app/pastes
       # File compression: none, gzip, zstd. Applies to newly written pastes;
-      # existing uncompressed, gzip, and zstd files remain readable.
+      # existing uncompressed, gzip, and zstd files remain readable. Compressed
+      # pastes are never decoded by the server: /raw needs curl --compressed.
       # - STORAGE_COMPRESSION=zstd
       # Optional migration from uncompressed file storage (run on the host,
       # with Go installed and write access to ./data; back up ./data first):
