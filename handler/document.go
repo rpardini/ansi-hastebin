@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/armbian/ansi-hastebin/internal/compressed"
 	"github.com/armbian/ansi-hastebin/internal/keygenerator"
 	"github.com/armbian/ansi-hastebin/internal/storage"
 	"github.com/armbian/ansi-hastebin/internal/unsafeconv"
@@ -42,6 +43,10 @@ type DocumentHandler struct {
 	Store              storage.Storage
 	KeyGenerator       keygenerator.KeyGenerator
 	DeleteAfterEnabled bool
+	// MaxCompressedLength limits compressed uploads as sent (default 16 MiB).
+	MaxCompressedLength int
+	// MaxDecompressedLength limits the size compressed uploads declare; 0 means no limit.
+	MaxDecompressedLength int64
 }
 
 func NewDocumentHandler(keyLength, maxLength int, store storage.Storage, keyGenerator keygenerator.KeyGenerator) *DocumentHandler {
@@ -61,6 +66,14 @@ func (h *DocumentHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/log", h.HandlePutLog)
 	r.Put("/log", h.HandlePutLog)
 
+	for _, encoding := range []string{compressed.EncodingZstd, compressed.EncodingGzip} {
+		r.Post("/log/"+encoding, h.HandleCompressedLog(encoding))
+		r.Put("/log/"+encoding, h.HandleCompressedLog(encoding))
+	}
+
+	r.Get("/blob/{id}", h.HandleBlobGet)
+	r.Head("/blob/{id}", h.HandleBlobGet)
+
 	r.Post("/documents", h.HandlePost)
 
 	r.Get("/documents/{id}", h.HandleGet)
@@ -72,51 +85,66 @@ func (h *DocumentHandler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	key, _, _ := strings.Cut(id, ".")
 
-	data, err := h.Store.Get(key, false)
-
-	if data != "" && err == nil {
-		log.Info().Str("key", key).Msg("Retrieved document")
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodHead {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		pasteRead.Inc()
-		json.NewEncoder(w).Encode(struct {
-			Data string `json:"data"`
-			Key  string `json:"key"`
-		}{
-			Data: data,
-			Key:  key,
-		})
-	} else {
+	blob, found := h.readBlob(key)
+	if !found {
 		log.Info().Str("key", key).Msg("Document not found")
 		http.Error(w, `{"message": "Document not found."}`, http.StatusNotFound)
+		return
 	}
+	if blob.Encoding != "" {
+		compressedNotAcceptable(w, r, key, blob, true)
+		return
+	}
+
+	log.Info().Str("key", key).Msg("Retrieved document")
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	pasteRead.Inc()
+	json.NewEncoder(w).Encode(struct {
+		Data string `json:"data"`
+		Key  string `json:"key"`
+	}{
+		Data: unsafeconv.UnsafeString(blob.Data),
+		Key:  key,
+	})
 }
 
-// Handle retrieving raw document
+// Handle retrieving raw document. Compressed pastes go out as-is to clients
+// that accept their encoding (eg. curl --compressed); others get 406.
 func (h *DocumentHandler) HandleRawGet(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	key, _, _ := strings.Cut(id, ".")
 
-	data, err := h.Store.Get(key, false)
-
-	if data != "" && err == nil {
-		log.Info().Str("key", key).Msg("Retrieved raw document")
-		w.Header().Set("Content-Type", "text/plain; charset=UTF-8")
-		if r.Method == http.MethodHead {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		pasteRead.Inc()
-		w.Write(unsafeconv.UnsafeBytes(data))
-	} else {
+	blob, found := h.readBlob(key)
+	if !found {
 		log.Info().Str("key", key).Msg("Raw document not found")
 		http.Error(w, `{"message": "Document not found."}`, http.StatusNotFound)
+		return
 	}
+	log.Info().Str("key", key).Msg("Retrieved raw document")
+	if blob.Encoding != "" {
+		if !acceptsEncoding(r, blob.Encoding) {
+			compressedNotAcceptable(w, r, key, blob, false)
+			return
+		}
+		w.Header().Add("Vary", "Accept-Encoding")
+		// curl and other non-browser clients take any window size.
+		writeCompressed(w, r, blob, storedInfo(key, blob), true)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=UTF-8")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	pasteRead.Inc()
+	w.Write(blob.Data)
 }
 
 // HandlePost stores a paste and returns its key and optional deadline.
@@ -176,16 +204,29 @@ func (h *DocumentHandler) createDocument(w http.ResponseWriter, r *http.Request)
 var errInvalidDeleteAfter = errors.New("invalid delete-after")
 var errDeleteAfterDisabled = errors.New("delete-after is disabled")
 
-func (h *DocumentHandler) storeDocument(key, value, deleteAfter string) (*time.Time, error) {
+// parseDeleteAfter turns an X-Delete-After value into a lifetime; 0 means
+// the paste never gets a fixed deadline.
+func (h *DocumentHandler) parseDeleteAfter(deleteAfter string) (time.Duration, error) {
 	if deleteAfter == "" || deleteAfter == "never" {
-		return nil, h.Store.Set(key, value, false)
+		return 0, nil
 	}
 	if !h.DeleteAfterEnabled {
-		return nil, errDeleteAfterDisabled
+		return 0, errDeleteAfterDisabled
 	}
 	ttl, err := time.ParseDuration(deleteAfter)
 	if err != nil || ttl <= 0 || ttl > 30*24*time.Hour {
-		return nil, errInvalidDeleteAfter
+		return 0, errInvalidDeleteAfter
+	}
+	return ttl, nil
+}
+
+func (h *DocumentHandler) storeDocument(key, value, deleteAfter string) (*time.Time, error) {
+	ttl, err := h.parseDeleteAfter(deleteAfter)
+	if err != nil {
+		return nil, err
+	}
+	if ttl == 0 {
+		return nil, h.Store.Set(key, value, false)
 	}
 	store, ok := h.Store.(storage.DeleteAfterStorage)
 	if !ok {

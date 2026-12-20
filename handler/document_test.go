@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/armbian/ansi-hastebin/internal/storage"
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -20,8 +21,28 @@ import (
 )
 
 type mockStorage struct {
-	data map[string]string
-	err  error
+	data  map[string]string
+	blobs map[string]storage.Blob
+	err   error
+}
+
+func (m *mockStorage) GetBlob(key string, _ bool) (storage.Blob, error) {
+	if blob, ok := m.blobs[key]; ok {
+		return blob, nil
+	}
+	val, err := m.Get(key, false)
+	return storage.Blob{Data: []byte(val)}, err
+}
+
+func (m *mockStorage) SetBlob(key string, data []byte, encoding string, _ time.Duration, _ bool) error {
+	if m.err != nil {
+		return m.err
+	}
+	if m.blobs == nil {
+		m.blobs = map[string]storage.Blob{}
+	}
+	m.blobs[key] = storage.Blob{Data: data, Encoding: encoding}
+	return nil
 }
 
 func (m *mockStorage) Get(key string, _ bool) (string, error) {

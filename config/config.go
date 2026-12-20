@@ -97,6 +97,14 @@ type Config struct {
 	// MaxLength is the maximum length of the paste
 	MaxLength int `yaml:"max_length"`
 
+	// MaxCompressedLength is the maximum size of a compressed upload
+	// (POST /log/zstd, /log/gzip), as sent
+	MaxCompressedLength int `yaml:"max_compressed_length"`
+
+	// MaxDecompressedLength is the maximum decompressed size a compressed
+	// upload may declare
+	MaxDecompressedLength int64 `yaml:"max_decompressed_length"`
+
 	// StaticMaxAge is the maximum age of static assets
 	StaticMaxAge int `yaml:"static_max_age"`
 
@@ -136,6 +144,8 @@ var DefaultConfig = &Config{
 	Port:                   7777,
 	KeyLength:              10,
 	MaxLength:              4000000,
+	MaxCompressedLength:    16 << 20,
+	MaxDecompressedLength:  256 << 20,
 	StaticMaxAge:           3,
 	RecompressStaticAssets: false,
 	KeyGenerator:           "phonetic",
@@ -198,6 +208,22 @@ func NewConfig(configFile string) *Config {
 			log.Fatal().Err(err).Msg("Failed to parse MAX_LENGTH environment variable")
 		}
 		cfg.MaxLength = maxLengthInt
+	}
+
+	if maxCompressedLength := os.Getenv("MAX_COMPRESSED_LENGTH"); maxCompressedLength != "" {
+		maxCompressedLengthInt, err := strconv.Atoi(maxCompressedLength)
+		if err != nil {
+			log.Fatal().Err(err).Msg("Failed to parse MAX_COMPRESSED_LENGTH environment variable")
+		}
+		cfg.MaxCompressedLength = maxCompressedLengthInt
+	}
+
+	if maxDecompressedLength := os.Getenv("MAX_DECOMPRESSED_LENGTH"); maxDecompressedLength != "" {
+		maxDecompressedLengthInt, err := strconv.ParseInt(maxDecompressedLength, 10, 64)
+		if err != nil {
+			log.Fatal().Err(err).Msg("Failed to parse MAX_DECOMPRESSED_LENGTH environment variable")
+		}
+		cfg.MaxDecompressedLength = maxDecompressedLengthInt
 	}
 
 	if staticMaxAge := os.Getenv("STATIC_MAX_AGE"); staticMaxAge != "" {
@@ -347,6 +373,14 @@ func NewConfig(configFile string) *Config {
 
 	if cfg.MaxLength == 0 {
 		cfg.MaxLength = DefaultConfig.MaxLength
+	}
+
+	if cfg.MaxCompressedLength == 0 {
+		cfg.MaxCompressedLength = DefaultConfig.MaxCompressedLength
+	}
+
+	if cfg.MaxDecompressedLength == 0 {
+		cfg.MaxDecompressedLength = DefaultConfig.MaxDecompressedLength
 	}
 
 	if cfg.StaticMaxAge == 0 {

@@ -78,6 +78,8 @@ func (s *Server) RegisterRoutes() {
 	// Register document handler
 	documentHandler := handler.NewDocumentHandler(s.config.KeyLength, s.config.MaxLength, s.storage, s.keyGenerator)
 	documentHandler.DeleteAfterEnabled = s.config.DeleteAfter.Enable
+	documentHandler.MaxCompressedLength = s.config.MaxCompressedLength
+	documentHandler.MaxDecompressedLength = s.config.MaxDecompressedLength
 	documentHandler.RegisterRoutes(s.mux)
 
 	s.mux.Get("/api/config", func(w http.ResponseWriter, r *http.Request) {

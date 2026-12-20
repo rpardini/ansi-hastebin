@@ -19,6 +19,8 @@ func TestNewConfig_DefaultValues(t *testing.T) {
 	require.Equal(t, "data", cfg.Storage.FilePath)
 	require.Equal(t, "info", cfg.Logging.Level)
 	require.Equal(t, "classic", cfg.Theme)
+	require.Equal(t, 16<<20, cfg.MaxCompressedLength)
+	require.Equal(t, int64(256<<20), cfg.MaxDecompressedLength)
 }
 
 func TestNewConfig_ThemeFromEnv(t *testing.T) {
@@ -34,6 +36,8 @@ func TestNewConfig_OverrideWithEnvVars(t *testing.T) {
 	t.Setenv("PORT", "8080")
 	t.Setenv("KEY_LENGTH", "15")
 	t.Setenv("MAX_LENGTH", "5000000")
+	t.Setenv("MAX_COMPRESSED_LENGTH", "1000")
+	t.Setenv("MAX_DECOMPRESSED_LENGTH", "8589934592")
 	t.Setenv("STORAGE_TYPE", "redis")
 	t.Setenv("STORAGE_HOST", "localhost")
 	t.Setenv("STORAGE_PORT", "6379")
@@ -47,6 +51,8 @@ func TestNewConfig_OverrideWithEnvVars(t *testing.T) {
 	require.Equal(t, 8080, cfg.Port)
 	require.Equal(t, 15, cfg.KeyLength)
 	require.Equal(t, 5000000, cfg.MaxLength)
+	require.Equal(t, 1000, cfg.MaxCompressedLength)
+	require.Equal(t, int64(8<<30), cfg.MaxDecompressedLength)
 	require.Equal(t, "redis", cfg.Storage.Type)
 	require.Equal(t, "localhost", cfg.Storage.Host)
 	require.Equal(t, 6379, cfg.Storage.Port)
