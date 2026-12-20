@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import globals from 'globals';
 
 export default [
-    {ignores: ['node_modules/**']},
+    {ignores: ['node_modules/**', 'static/vendor/**']},
     js.configs.recommended,
     {
         languageOptions: {ecmaVersion: 'latest', sourceType: 'module'},
@@ -19,7 +19,7 @@ export default [
         }
     },
     {files: ['static/*.js'], languageOptions: {globals: globals.browser}},
-    {files: ['*.js'], languageOptions: {globals: globals.node}},
+    {files: ['*.js', 'scripts/*.mjs'], languageOptions: {globals: globals.node}},
     {
         files: ['static/ansi-to-html.js', 'static/renderer.js'],
         // ANSI rendering intentionally matches terminal control characters.

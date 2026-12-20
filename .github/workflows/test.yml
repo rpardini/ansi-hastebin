@@ -49,3 +49,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - name: Vendored files match package-lock.json
+        run: |
+          npm run vendor
+          git diff --exit-code -- static/vendor
+          test -z "$(git status --porcelain -- static/vendor)"

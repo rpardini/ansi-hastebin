@@ -3,11 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "eslint . --max-warnings=0"
+    "lint": "eslint . --max-warnings=0",
+    "vendor": "node scripts/vendor.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "eslint": "10.17.0",
     "globals": "17.15.0"
+  },
+  "dependencies": {
+    "zstddec": "0.3.4"
   }
 }

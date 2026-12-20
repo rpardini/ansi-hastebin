@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-//go:embed *.html *.css *.js *.ico *.png *.txt themes/*.css
+//go:embed *.html *.css *.js *.ico *.png *.txt themes/*.css vendor
 var StaticFS embed.FS
 
 // DefaultTheme is used when no theme is configured.
