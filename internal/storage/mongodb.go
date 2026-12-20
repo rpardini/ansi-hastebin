@@ -25,6 +25,7 @@ type item struct {
 	Value           []byte    `json:"value" bson:"value"`
 	Expiration      time.Time `json:"expiration,omitempty" bson:"expiration,omitempty"`
 	FixedExpiration bool      `json:"fixed_expiration,omitempty" bson:"fixed_expiration,omitempty"`
+	Encoding        string    `json:"encoding,omitempty" bson:"encoding,omitempty"`
 }
 
 func (s *MongoDBStorage) SetWithDeleteAfter(key, value string, deleteAfter time.Duration) error {
@@ -119,22 +120,41 @@ func (s *MongoDBStorage) Set(key string, value string, skip_expiration bool) err
 }
 
 func (s *MongoDBStorage) Get(key string, skip_expiration bool) (string, error) {
+	blob, err := s.GetBlob(key, skip_expiration)
+	return string(blob.Data), err
+}
+
+// SetBlob stores the encoding in the document's encoding field.
+func (s *MongoDBStorage) SetBlob(key string, data []byte, encoding string, deleteAfter time.Duration, skipExpiration bool) error {
+	i := item{Key: key, Value: data, Encoding: encoding}
+	switch {
+	case deleteAfter > 0:
+		i.Expiration = time.Now().Add(deleteAfter)
+		i.FixedExpiration = true
+	case !skipExpiration && s.expiration > 0:
+		i.Expiration = time.Now().Add(s.expiration)
+	}
+	_, err := s.collection.InsertOne(context.Background(), i)
+	return err
+}
+
+func (s *MongoDBStorage) GetBlob(key string, skip_expiration bool) (Blob, error) {
 	ctx := context.Background()
 
 	// Find item
 	filter := bson.M{"key": key}
 	var i item
 	if err := s.collection.FindOne(ctx, filter).Decode(&i); err != nil {
-		return "", err
+		return Blob{}, err
 	}
 
 	if !i.Expiration.IsZero() && i.Expiration.Unix() <= time.Now().Unix() {
 		_, err := s.collection.DeleteOne(ctx, filter)
 		if err != nil {
-			return "", err
+			return Blob{}, err
 		}
 
-		return "", ErrNotFound
+		return Blob{}, ErrNotFound
 	}
 
 	// Update expiration
@@ -142,14 +162,16 @@ func (s *MongoDBStorage) Get(key string, skip_expiration bool) (string, error) {
 		i.Expiration = time.Now().Add(s.expiration)
 		update := bson.M{"$set": bson.M{"expiration": i.Expiration}}
 		if _, err := s.collection.UpdateOne(ctx, filter, update); err != nil {
-			return "", err
+			return Blob{}, err
 		}
 
 	}
 
-	return string(i.Value), nil
+	return Blob{Data: i.Value, Encoding: i.Encoding}, nil
 }
 
 func (s *MongoDBStorage) Close() error {
 	return s.db.Client().Disconnect(context.Background())
 }
+
+var _ BlobStorage = (*MongoDBStorage)(nil)

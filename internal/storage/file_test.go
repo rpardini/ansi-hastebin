@@ -315,3 +315,49 @@ func TestFileStorageZstdCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestFileStorageBlob(t *testing.T) {
+	dir := t.TempDir()
+	store := NewFileStorage(dir, "none", 0).(*FileStorage)
+	text := strings.Repeat("log line\n", 100)
+	enc, err := zstd.NewWriter(nil)
+	require.NoError(t, err)
+	frame := enc.EncodeAll([]byte(text), nil)
+	base := filepath.Join(dir, md5Hex("blob"))
+
+	// Uploads reuse the STORAGE_COMPRESSION file names and are kept as sent.
+	require.NoError(t, store.SetBlob("blob", frame, "zstd", 0, false))
+	stored, err := os.ReadFile(base + ".zst")
+	require.NoError(t, err)
+	require.Equal(t, frame, stored)
+	blob, err := store.GetBlob("blob", false)
+	require.NoError(t, err)
+	require.Equal(t, Blob{Data: frame, Encoding: "zstd"}, blob)
+	value, err := store.Get("blob", false)
+	require.NoError(t, err)
+	require.Equal(t, text, value)
+
+	// A plain paste under the same key replaces the compressed file.
+	require.NoError(t, store.Set("blob", "plain", false))
+	require.NoFileExists(t, base+".zst")
+	blob, err = store.GetBlob("blob", false)
+	require.NoError(t, err)
+	require.Equal(t, Blob{Data: []byte("plain")}, blob)
+
+	require.NoError(t, store.SetBlob("gz", []byte{0x1f, 0x8b}, "gzip", time.Hour, false))
+	blob, err = store.GetBlob("gz", false)
+	require.NoError(t, err)
+	require.Equal(t, "gzip", blob.Encoding)
+	require.FileExists(t, filepath.Join(dir, md5Hex("gz")+".expires"))
+
+	require.Error(t, store.SetBlob("bad", frame, "br", 0, false))
+	_, err = store.GetBlob("missing", false)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	// Pastes STORAGE_COMPRESSION wrote count as compressed too.
+	compressing := NewFileStorage(dir, "gzip", 0).(*FileStorage)
+	require.NoError(t, compressing.Set("server", text, false))
+	blob, err = compressing.GetBlob("server", false)
+	require.NoError(t, err)
+	require.Equal(t, "gzip", blob.Encoding)
+}

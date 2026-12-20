@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -34,23 +35,39 @@ func NewRedisStorage(host string, port int, username string, password string, ex
 }
 
 var _ Storage = (*RedisStorage)(nil)
+var _ BlobStorage = (*RedisStorage)(nil)
 
 // The marker has the same lifetime as its value and disappears with it.
 func redisExpiryMarker(key string) string { return key + ":fixed-expiration" }
+
+func redisEncodingMarker(key string) string { return key + ":encoding" }
 
 func (s *RedisStorage) Set(key, value string, skipExpiration bool) error {
 	expiry := s.expiration
 	if skipExpiration {
 		expiry = 0
 	}
-	return s.set(key, value, expiry, skipExpiration)
+	return s.set(key, value, "", expiry, skipExpiration)
 }
 
 func (s *RedisStorage) SetWithDeleteAfter(key, value string, deleteAfter time.Duration) error {
-	return s.set(key, value, deleteAfter, true)
+	return s.set(key, value, "", deleteAfter, true)
 }
 
-func (s *RedisStorage) set(key, value string, expiry time.Duration, fixed bool) error {
+// SetBlob stores the encoding in a marker key next to the paste, written in
+// the same transaction and with the same lifetime.
+func (s *RedisStorage) SetBlob(key string, data []byte, encoding string, deleteAfter time.Duration, skipExpiration bool) error {
+	if deleteAfter > 0 {
+		return s.set(key, data, encoding, deleteAfter, true)
+	}
+	expiry := s.expiration
+	if skipExpiration {
+		expiry = 0
+	}
+	return s.set(key, data, encoding, expiry, skipExpiration)
+}
+
+func (s *RedisStorage) set(key string, value any, encoding string, expiry time.Duration, fixed bool) error {
 	ctx := context.Background()
 	_, err := s.client.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 		pipe.Set(ctx, key, value, expiry)
@@ -59,26 +76,52 @@ func (s *RedisStorage) set(key, value string, expiry time.Duration, fixed bool) 
 		} else {
 			pipe.Del(ctx, redisExpiryMarker(key))
 		}
+		if encoding != "" {
+			pipe.Set(ctx, redisEncodingMarker(key), encoding, expiry)
+		} else {
+			pipe.Del(ctx, redisEncodingMarker(key))
+		}
 		return nil
 	})
 	return err
 }
 
-// Read and refresh atomically, without touching fixed or explicitly permanent pastes.
+// redisRead returns {value, encoding} and slides the expiration of the paste
+// and its encoding marker unless the paste has a fixed lifetime or ARGV[1] is 0.
 var redisRead = redis.NewScript(`
 local value = redis.call('GET', KEYS[1])
-if value and redis.call('EXISTS', KEYS[2]) == 0 then
-    redis.call('PEXPIRE', KEYS[1], ARGV[1])
+if not value then
+    return false
 end
-return value
+local encoding = redis.call('GET', KEYS[3]) or ''
+if ARGV[1] ~= '0' and redis.call('EXISTS', KEYS[2]) == 0 then
+    redis.call('PEXPIRE', KEYS[1], ARGV[1])
+    if encoding ~= '' then
+        redis.call('PEXPIRE', KEYS[3], ARGV[1])
+    end
+end
+return {value, encoding}
 `)
 
 func (s *RedisStorage) Get(key string, skipExpiration bool) (string, error) {
+	blob, err := s.GetBlob(key, skipExpiration)
+	return string(blob.Data), err
+}
+
+func (s *RedisStorage) GetBlob(key string, skipExpiration bool) (Blob, error) {
 	ctx := context.Background()
-	if skipExpiration || s.expiration <= 0 {
-		return s.client.Get(ctx, key).Result()
+	ttl := "0"
+	if !skipExpiration && s.expiration > 0 {
+		ttl = strconv.FormatInt(max(1, s.expiration.Milliseconds()), 10)
 	}
-	return redisRead.Run(ctx, s.client, []string{key, redisExpiryMarker(key)}, max(1, s.expiration.Milliseconds())).Text()
+	result, err := redisRead.Run(ctx, s.client, []string{key, redisExpiryMarker(key), redisEncodingMarker(key)}, ttl).StringSlice()
+	if err != nil {
+		return Blob{}, err
+	}
+	if len(result) != 2 {
+		return Blob{}, fmt.Errorf("unexpected redis reply for %q", key)
+	}
+	return Blob{Data: []byte(result[0]), Encoding: result[1]}, nil
 }
 
 func (s *RedisStorage) Close() error {

@@ -17,3 +17,20 @@ type DeleteAfterStorage interface {
 type ExpiredPasteCleaner interface {
 	CleanupExpired() (int, error)
 }
+
+// Blob is a stored paste as bytes. Encoding is "" for a plain text paste,
+// or the encoding ("zstd", "gzip") of a paste stored compressed.
+type Blob struct {
+	Data     []byte
+	Encoding string
+}
+
+// BlobStorage stores pastes as bytes with an encoding, as clients upload
+// them, and reads any paste back without decoding it.
+type BlobStorage interface {
+	// SetBlob stores data in the given encoding. deleteAfter > 0 sets a fixed
+	// lifetime like SetWithDeleteAfter; otherwise skipExpiration works as in Set.
+	SetBlob(key string, data []byte, encoding string, deleteAfter time.Duration, skipExpiration bool) error
+	// GetBlob reads a paste without decoding it; skipExpiration works as in Get.
+	GetBlob(key string, skipExpiration bool) (Blob, error)
+}

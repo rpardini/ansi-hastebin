@@ -28,6 +28,7 @@ type FileStorage struct {
 }
 
 var _ Storage = (*FileStorage)(nil)
+var _ BlobStorage = (*FileStorage)(nil)
 
 // Encoders are borrowed exclusively; idle caches can be reclaimed by the GC.
 // DecodeAll supports concurrent calls and does not retain returned payloads.
@@ -57,8 +58,6 @@ func (fs *FileStorage) SetWithDeleteAfter(key, value string, deleteAfter time.Du
 }
 
 func (fs *FileStorage) set(key string, value string, deleteAfter time.Duration) error {
-	dst := filepath.Join(fs.path, md5Hex(key))
-
 	var output []byte
 	var suffix string
 
@@ -95,7 +94,23 @@ func (fs *FileStorage) set(key string, value string, deleteAfter time.Duration) 
 		output = unsafeconv.UnsafeBytes(value)
 	}
 
-	dst += suffix
+	return fs.write(key, output, suffix, deleteAfter)
+}
+
+var fileEncodingSuffixes = map[string]string{"": "", "zstd": ".zst", "gzip": ".gz"}
+
+// SetBlob stores data as-is; compressed pastes use the same .zst/.gz files as
+// STORAGE_COMPRESSION, so the suffix is the encoding.
+func (fs *FileStorage) SetBlob(key string, data []byte, encoding string, deleteAfter time.Duration, _ bool) error {
+	suffix, ok := fileEncodingSuffixes[encoding]
+	if !ok {
+		return fmt.Errorf("unsupported encoding %q", encoding)
+	}
+	return fs.write(key, data, suffix, deleteAfter)
+}
+
+func (fs *FileStorage) write(key string, output []byte, suffix string, deleteAfter time.Duration) error {
+	dst := filepath.Join(fs.path, md5Hex(key)) + suffix
 
 	if err := os.WriteFile(dst, output, 0600); err != nil {
 		return err
@@ -189,6 +204,33 @@ func (fs *FileStorage) Get(key string, _ bool) (string, error) {
 	}
 
 	return "", os.ErrNotExist
+}
+
+// GetBlob reads a paste without decoding it: .zst and .gz files are returned
+// as stored, whether a client uploaded them or STORAGE_COMPRESSION wrote them.
+func (fs *FileStorage) GetBlob(key string, _ bool) (Blob, error) {
+	base := filepath.Join(fs.path, md5Hex(key))
+
+	expired, err := expiredFile(base + ".expires")
+	if err != nil {
+		return Blob{}, err
+	}
+	if expired {
+		return Blob{}, os.ErrNotExist
+	}
+
+	for _, encoding := range []string{"", "zstd", "gzip"} {
+		data, err := os.ReadFile(base + fileEncodingSuffixes[encoding])
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Blob{}, fmt.Errorf("read paste: %w", err)
+		}
+		return Blob{Data: data, Encoding: encoding}, nil
+	}
+
+	return Blob{}, os.ErrNotExist
 }
 
 func (fs *FileStorage) Close() error {

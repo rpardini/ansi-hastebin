@@ -70,6 +70,7 @@ func NewS3Storage(host string, port int, username string, password string, regio
 var ErrNotFound = errors.New("not found")
 
 var _ Storage = (*S3Storage)(nil)
+var _ BlobStorage = (*S3Storage)(nil)
 
 func (s *S3Storage) Set(key string, value string, skip_expiration bool) error {
 	ctx := context.Background() // TODO: Add timeout control
@@ -84,6 +85,27 @@ func (s *S3Storage) Set(key string, value string, skip_expiration bool) error {
 }
 
 func (s *S3Storage) Get(key string, skip_expiration bool) (string, error) {
+	blob, err := s.GetBlob(key, skip_expiration)
+	return string(blob.Data), err
+}
+
+// SetBlob keeps the encoding in object metadata, not in Content-Encoding, so
+// that no client or proxy decodes the object on the way.
+func (s *S3Storage) SetBlob(key string, data []byte, encoding string, deleteAfter time.Duration, _ bool) error {
+	metadata := map[string]string{}
+	if encoding != "" {
+		metadata["paste-encoding"] = encoding
+	}
+	if deleteAfter > 0 {
+		metadata["expires-at"] = strconv.FormatInt(time.Now().Add(deleteAfter).Unix(), 10)
+	}
+	_, err := s.svc.PutObject(context.Background(), &s3.PutObjectInput{
+		Bucket: &s.bucket, Key: aws.String(key), Body: bytes.NewReader(data), Metadata: metadata,
+	})
+	return err
+}
+
+func (s *S3Storage) GetBlob(key string, _ bool) (Blob, error) {
 	ctx := context.Background()
 	// GET includes the same metadata as HEAD, avoiding a second round trip.
 	object, err := s.svc.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: aws.String(key)})
@@ -91,23 +113,26 @@ func (s *S3Storage) Get(key string, skip_expiration bool) (string, error) {
 		var missing *types.NoSuchKey
 		var response interface{ HTTPStatusCode() int }
 		if errors.As(err, &missing) || (errors.As(err, &response) && response.HTTPStatusCode() == http.StatusNotFound) {
-			return "", ErrNotFound
+			return Blob{}, ErrNotFound
 		}
-		return "", err
+		return Blob{}, err
 	}
 	defer object.Body.Close()
 	if raw := object.Metadata["expires-at"]; raw != "" {
 		expiresAt, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
-			return "", err
+			return Blob{}, err
 		}
 		if time.Now().Unix() >= expiresAt {
 			_, _ = s.svc.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &s.bucket, Key: aws.String(key)})
-			return "", ErrNotFound
+			return Blob{}, ErrNotFound
 		}
 	}
 	data, err := io.ReadAll(object.Body)
-	return string(data), err
+	if err != nil {
+		return Blob{}, err
+	}
+	return Blob{Data: data, Encoding: object.Metadata["paste-encoding"]}, nil
 }
 
 func (s *S3Storage) Close() error {
