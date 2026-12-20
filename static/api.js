@@ -28,12 +28,6 @@ async function request(path, options = {}) {
 
 export const getConfig = () => request('/api/config');
 
-export async function loadDocument(key, signal) {
-    const data = await request(`/documents/${encodeURIComponent(key)}`, {signal});
-    if (typeof data.data !== 'string') throw new Error('Invalid document response.');
-    return data.data;
-}
-
 export async function saveDocument(text, deleteAfter) {
     const headers = {'Content-Type': 'text/plain; charset=utf-8'};
     if (deleteAfter !== 'never') headers['X-Delete-After'] = deleteAfter;

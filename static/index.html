@@ -7,19 +7,19 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <link rel="stylesheet" href="application.css?v=0.0.12" />
+    <link rel="stylesheet" href="application.css?v=0.0.13" />
     <link rel="stylesheet" href="theme.css" />
     <script id="highlighter" async src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.12.0/highlight.min.js"
         integrity="sha384-wjfDDhOPPdjtva8vWBhWeVprSpmxisEu5aYT3q1JyACqXpdKpo3PWZTMVq24MBix"
         crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    <script type="module" src="application.js?v=0.0.13"></script>
+    <script type="module" src="application.js?v=0.0.14"></script>
 
     <meta name="robots" content="noindex,nofollow" />
 </head>
 
 <body>
     <ul id="messages" aria-live="polite" aria-relevant="additions"></ul>
-    <p id="status" role="status"></p>
+    <div id="status" role="status" hidden><span id="status-text"></span><progress id="status-progress" hidden></progress></div>
 
     <button id="menu-toggle" type="button" aria-controls="key" aria-expanded="true" aria-label="Toggle paste controls">
         <span aria-hidden="true">☰</span>

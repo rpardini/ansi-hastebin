@@ -1,4 +1,5 @@
-import {getConfig, loadDocument, saveDocument} from './api.js';
+import {getConfig, saveDocument} from './api.js';
+import {loadPaste} from './decode.js';
 import {detectLanguage, renderDocument} from './renderer.js';
 import {setupEditor} from './editor.js';
 
@@ -11,6 +12,9 @@ const toolbar = document.querySelector('#key');
 const toggle = document.querySelector('#menu-toggle');
 const expiry = document.querySelector('#delete-after');
 const buttons = [...document.querySelectorAll('[data-action]')];
+const status = document.querySelector('#status');
+const statusText = document.querySelector('#status-text');
+const progress = document.querySelector('#status-progress');
 const mobile = matchMedia('(max-width: 720px)');
 let mode = 'editing';
 let current = null;
@@ -42,8 +46,39 @@ function updateControls() {
     expiry.disabled = !expiryEnabled || mode === 'saving';
     box.setAttribute('aria-busy', String(mode === 'loading'));
     editor.setAttribute('aria-busy', String(mode === 'saving'));
-    document.querySelector('#status').textContent = mode === 'loading' ? 'Loading document…' : mode === 'saving' ? 'Saving document…' : '';
+    if (mode !== 'loading') setStatus(mode === 'saving' ? 'Saving document…' : '');
 }
+
+const megabytes = bytes => (bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0);
+
+// Shows a status line; with total > 0 a determinate progress bar, with
+// total === 0 an indeterminate one, without total none.
+function setStatus(text, loaded, total) {
+    statusText.textContent = text;
+    status.hidden = text === '';
+    progress.hidden = total === undefined;
+    if (total > 0) {
+        progress.max = total;
+        progress.value = Math.min(loaded, total);
+    } else {
+        progress.removeAttribute('value');
+    }
+}
+
+let lastProgress = 0;
+
+function showProgress({phase, loaded, total}) {
+    const now = performance.now();
+    if (now - lastProgress < 50 && loaded < total) return;
+    lastProgress = now;
+    const verb = phase === 'download' ? 'Downloading' : 'Decompressing';
+    if (total > 0) setStatus(`${verb} ${megabytes(loaded)} / ${megabytes(total)} MB…`, loaded, total);
+    else if (loaded > 0) setStatus(`${verb} ${megabytes(loaded)} MB…`, loaded, 0);
+    else setStatus(`${verb}…`, 0, 0);
+}
+
+// Lets the browser paint the status before a long synchronous step.
+const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
 
 function cancelLoad() {
     revision++;
@@ -69,8 +104,8 @@ function newDocument(text = '', push = true) {
     window.scrollTo(0, 0);
 }
 
-function showDocument(text, key, extension) {
-    current = {text, key, extension};
+function showDocument(text, key, extension, encoding = 'identity') {
+    current = {text, key, extension, encoding};
     renderDocument(text, extension, code, linenos);
     mode = 'viewing';
     document.title = `hastebin - ${key}`;
@@ -98,9 +133,14 @@ async function navigate() {
     code.textContent = '';
     linenos.replaceChildren();
     updateControls();
+    setStatus('Loading document…', 0, 0);
     try {
-        const text = await loadDocument(key, pendingLoad.signal);
-        if (requestRevision === revision) showDocument(text, key, extension?.toLowerCase());
+        const {text, encoding, decoder} = await loadPaste(key, {signal: pendingLoad.signal, onProgress: showProgress});
+        if (requestRevision !== revision) return;
+        if (encoding !== 'identity') console.info(`hastebin: ${encoding} paste decoded by ${decoder}`);
+        setStatus(`Rendering ${megabytes(text.length)} MB…`, 0, 0);
+        await nextPaint();
+        if (requestRevision === revision) showDocument(text, key, extension?.toLowerCase(), encoding);
     } catch (error) {
         if (requestRevision !== revision || error.name === 'AbortError') return;
         mode = 'error';
@@ -134,7 +174,11 @@ function act(action) {
     if (action === 'new') newDocument();
     if (action === 'save') void save();
     if (action === 'duplicate') newDocument(current.text);
-    if (action === 'raw') location.assign(`/raw/${encodeURIComponent(current.key)}`);
+    if (action === 'raw') {
+        // Compressed pastes: the server does not decode them, so show what we decoded.
+        if (current.encoding === 'identity') location.assign(`/raw/${encodeURIComponent(current.key)}`);
+        else location.assign(URL.createObjectURL(new Blob([current.text], {type: 'text/plain;charset=utf-8'})));
+    }
 }
 
 function updateToolbar() {

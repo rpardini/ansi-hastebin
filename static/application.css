@@ -369,7 +369,31 @@ textarea {
     z-index: 1002;
 }
 
-#status:empty { display: none; }
+#status-progress {
+    display: block;
+    width: 240px;
+    height: 6px;
+    margin-top: 6px;
+    border: 0;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.15);
+    accent-color: #3daee9;
+}
+
+#status-progress::-webkit-progress-bar {
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.15);
+}
+
+#status-progress::-webkit-progress-value {
+    border-radius: 3px;
+    background: #3daee9;
+}
+
+#status-progress::-moz-progress-bar {
+    border-radius: 3px;
+    background: #3daee9;
+}
 
 #messages { z-index: 1003; }
 
